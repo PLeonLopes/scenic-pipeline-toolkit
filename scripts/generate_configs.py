@@ -69,8 +69,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-DEFAULT_FEATHER_REGEX = r"motifs_plus_([A-Za-z0-9]+)\.genes_vs_motifs\.rankings\.feather$"
-DEFAULT_TBL_REGEX = r"pptf_([A-Za-z0-9]+)\.tbl$"
+DEFAULT_FEATHER_REGEX = r"motifs_plus_([A-Za-z0-9-]+)\.genes_vs_motifs\.rankings\.feather$"
+DEFAULT_TBL_REGEX = r"(?:motifs_plus|pptf)_([A-Za-z0-9-]+)\.tbl$"
 DEFAULT_TFS_GLOB = "*tfs*.txt"
 # Readable, still-sortable timestamp for filenames, e.g. 2026-09-08_21-02-00.
 TIMESTAMP_FORMAT = "%Y-%m-%d_%H-%M-%S"
@@ -137,7 +137,7 @@ def run_interactive() -> argparse.Namespace:
     )
     project = ask("Project name (groups related runs under artifacts/<project>/, e.g. 'canonical_tfs')")
     cell_line = input("Cell line (optional, e.g. 'HepG2'): ").strip() or None
-    run_id = ask("Run ID (short name for this experiment, e.g. 'my_experiment')")
+    run_id = ask("Run ID (short name for this experiment, e.g. 'my_experiment')", validate=check_run_id)
     replicates = ask(
         "Number of grn replicates (grnboost2 is stochastic; run it several times for robustness)",
         default="1",
@@ -183,6 +183,14 @@ def run_interactive() -> argparse.Namespace:
     )
 
 
+def check_run_id(run_id: str) -> str | None:
+    """The run ID becomes part of file names (logs/, outs/), so anything
+    like '/' or a space would break them. Returns an error, or None if ok."""
+    if re.fullmatch(r"[A-Za-z0-9._-]+", run_id):
+        return None
+    return "The run ID can only have letters, numbers, '.', '_' and '-'."
+
+
 def find_one(data_dir: Path, pattern: str, kind: str, override: str | None) -> Path:
     if override:
         path = Path(override)
@@ -211,7 +219,13 @@ def find_tf_files(data_dir: Path, extension: str, regex: str) -> dict[str, Path]
     for path in sorted(data_dir.rglob(f"*.{extension}")):
         m = pattern.search(path.name)
         if m:
-            found[m.group(1)] = path
+            tf = m.group(1)
+            if tf in found:
+                sys.exit(
+                    f"ERROR: found more than one .{extension} file for {tf}, keep only the right one "
+                    f"in the data folder:\n  {found[tf]}\n  {path}"
+                )
+            found[tf] = path
     return found
 
 
@@ -318,6 +332,9 @@ def parse_args() -> argparse.Namespace:
         if args.outs_dir is None:
             args.outs_dir = str(artifact_dir_for(args.project, args.cell_line) / "outs")
 
+    run_id_error = check_run_id(args.run_id)
+    if run_id_error:
+        parser.error(f"--run-id: {run_id_error}")
     if args.replicates < 1:
         parser.error("--replicates must be a positive integer.")
     if args.replicate_start < 1:
@@ -372,6 +389,13 @@ def main():
         elif baseline_tbl and not baseline_feather:
             print(f"WARNING: found a baseline .tbl ({baseline_tbl}) but no baseline .feather — skipping the 'motifs_only' row.", file=sys.stderr)
             baseline_tbl = None
+
+    # The run scripts split rows on every comma (plain bash, no CSV quoting).
+    used_paths = [loom_path, tfs_path, args.outs_dir, baseline_feather, baseline_tbl]
+    used_paths += [files[tf] for tf in tfs_with_both for files in (feather_by_tf, tbl_by_tf)]
+    for path in used_paths:
+        if path and re.search(r'[,"\n]', str(path)):
+            sys.exit(f"ERROR: file and folder names can't contain commas or quotes, please rename: {path}")
 
     print(f"\nFound loom:          {loom_path}")
     print(f"Found TF list:       {tfs_path}")
