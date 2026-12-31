@@ -94,6 +94,11 @@ while IFS=',' read -r run_id tf_name adj_path feather_path tbl_path loom_path ne
 
     for pair in "adj_path:$adj_path" "feather_path:$feather_path" "tbl_path:$tbl_path" "loom_path:$loom_path"; do
         field="${pair%%:*}"; value="${pair#*:}"
+        # Allows checking a ctx config before spending hours on grn.
+        if [ "$DRY_RUN" -eq 1 ] && [ "$field" = "adj_path" ] && [ ! -e "$value" ]; then
+            log_warn "[$run_id] adj_path doesn't exist yet (run grn first): $value"
+            continue
+        fi
         if [ -z "$STATUS" ] && ! require_file "$value" "[$run_id] $field"; then
             STATUS="FAIL_INPUT"
         fi
@@ -102,8 +107,18 @@ while IFS=',' read -r run_id tf_name adj_path feather_path tbl_path loom_path ne
     # -s (not just -f): a previous run that crashed mid-write can leave a
     # 0-byte output file, which should be retried, not treated as done.
     if [ -z "$STATUS" ] && [ -s "$output_path" ] && [ "$FORCE" -eq 0 ]; then
-        log_warn "[$run_id] output already exists, skipping (use --force to reprocess): $output_path"
-        STATUS="SKIPPED"
+        check_existing_output "$run_id" "$METAFILE" "$output_path" \
+            adj_path "$adj_path" feather_path "$feather_path" tbl_path "$tbl_path" \
+            loom_path "$loom_path" nes_threshold "$nes_threshold"
+        case $? in
+            0) STATUS="SKIPPED" ;;
+            1) STATUS="FAIL_PARAMS" ;;
+        esac
+        # Same path, but grn was redone (e.g. with --force) after this ran.
+        if [ "$STATUS" = "SKIPPED" ] && [ "$adj_path" -nt "$output_path" ]; then
+            log_error "[$run_id] adj_path is newer than the existing output, which may be outdated. Use --force to reprocess it."
+            STATUS="FAIL_PARAMS"
+        fi
     fi
 
     if [ -z "$STATUS" ]; then
@@ -124,6 +139,9 @@ while IFS=',' read -r run_id tf_name adj_path feather_path tbl_path loom_path ne
             STATUS="DRY_RUN"
         else
             log_info "[$run_id] running: ${CMD[*]}"
+            # Replaced when the run ends; if it's killed, this is what tells
+            # the next attempt that the output can't be trusted.
+            write_run_metadata_json "$METAFILE" run_id "$run_id" status RUNNING
             if run_and_log "$LOGFILE" -- "${PYSCENIC_ENV[@]}" "${CMD[@]}"; then
                 validate_csv_output "$output_path" 3 "TF" "MotifID" "AUC"
                 case $? in
