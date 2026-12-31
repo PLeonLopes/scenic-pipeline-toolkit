@@ -63,7 +63,7 @@ mkdir -p "$LOGS_DIR"
 
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 SUMMARY_CSV="$LOGS_DIR/ctx_summary_${TIMESTAMP}.csv"
-echo "run_id,tf_name,status,n_regulons,elapsed_seconds,output_size_bytes,num_workers,nes_threshold,mode,started_at,finished_at,log_file" > "$SUMMARY_CSV"
+echo "run_id,tf_name,status,n_motifs,n_regulons,elapsed_seconds,output_size_bytes,num_workers,nes_threshold,mode,started_at,finished_at,log_file" > "$SUMMARY_CSV"
 
 # Total data rows, for the "[i/N]" progress indicator below.
 TOTAL_ROWS=$(tail -n +2 "$CONFIG_CSV" | grep -c '[^[:space:]]')
@@ -72,6 +72,7 @@ log_info "Using config: $CONFIG_CSV ($TOTAL_ROWS run(s))"
 [ "$DRY_RUN" -eq 1 ] && log_warn "--dry-run mode: no pyscenic command will actually be executed."
 
 ANY_FAILED=0
+ANY_EMPTY=0
 ROW_NUM=0
 
 while IFS=',' read -r run_id tf_name adj_path feather_path tbl_path loom_path nes_threshold mode num_workers output_path || [ -n "$run_id" ]; do
@@ -85,6 +86,7 @@ while IFS=',' read -r run_id tf_name adj_path feather_path tbl_path loom_path ne
     LOGFILE="$LOGS_DIR/ctx_${run_id}.log"
     METAFILE="$LOGS_DIR/ctx_${run_id}.meta.json"
     STATUS=""
+    NMOTIFS=""
     NREGULONS=""
     RUN_ELAPSED_SECONDS=0
     RUN_STARTED_AT=""
@@ -123,13 +125,23 @@ while IFS=',' read -r run_id tf_name adj_path feather_path tbl_path loom_path ne
         else
             log_info "[$run_id] running: ${CMD[*]}"
             if run_and_log "$LOGFILE" -- "${PYSCENIC_ENV[@]}" "${CMD[@]}"; then
-                if validate_csv_output "$output_path" "TF" "MotifID" "AUC"; then
-                    STATUS="OK"
-                    NREGULONS="$VALIDATE_NROWS"
-                    log_ok "[$run_id] finished in ${RUN_ELAPSED_SECONDS}s, $NREGULONS rows generated"
-                else
-                    STATUS="FAIL_OUTPUT"
-                fi
+                validate_csv_output "$output_path" 3 "TF" "MotifID" "AUC"
+                case $? in
+                    0)  STATUS="OK"
+                        # One row per TF+motif pair; pyscenic merges all rows of
+                        # a TF into one regulon (ctx keeps activating ones only).
+                        NMOTIFS="$VALIDATE_NROWS"
+                        NREGULONS=$(tail -n +4 "$output_path" | cut -d, -f1 | sort -u | wc -l)
+                        log_ok "[$run_id] finished in ${RUN_ELAPSED_SECONDS}s, $NMOTIFS enriched motifs in $NREGULONS regulon(s)" ;;
+                    # A legitimate result, not a failure: pyscenic ran fine
+                    # but nothing passed the NES threshold.
+                    2)  STATUS="EMPTY"
+                        NMOTIFS=0
+                        NREGULONS=0
+                        ANY_EMPTY=1
+                        log_warn "[$run_id] finished in ${RUN_ELAPSED_SECONDS}s, but no enriched motifs passed nes_threshold=$nes_threshold" ;;
+                    *)  STATUS="FAIL_OUTPUT" ;;
+                esac
             else
                 STATUS="FAIL_RUN"
                 log_error "[$run_id] 'pyscenic ctx' exited with an error, see $LOGFILE"
@@ -139,7 +151,7 @@ while IFS=',' read -r run_id tf_name adj_path feather_path tbl_path loom_path ne
                 run_id "$run_id" tf_name "$tf_name" status "$STATUS" command "${CMD[*]}" \
                 adj_path "$adj_path" feather_path "$feather_path" tbl_path "$tbl_path" loom_path "$loom_path" \
                 num_workers "$num_workers" nes_threshold "$nes_threshold" mode "$mode" output_path "$output_path" \
-                n_regulons "${NREGULONS:-0}" output_size_bytes "$(file_size_bytes "$output_path")" \
+                n_motifs "${NMOTIFS:-0}" n_regulons "${NREGULONS:-0}" output_size_bytes "$(file_size_bytes "$output_path")" \
                 started_at "$RUN_STARTED_AT" finished_at "$RUN_FINISHED_AT" \
                 elapsed_seconds "$RUN_ELAPSED_SECONDS" hostname "$(hostname)" log_file "$LOGFILE"
         fi
@@ -150,7 +162,7 @@ while IFS=',' read -r run_id tf_name adj_path feather_path tbl_path loom_path ne
     fi
 
     OUTPUT_SIZE=$(file_size_bytes "$output_path")
-    echo "$run_id,$tf_name,$STATUS,$NREGULONS,$RUN_ELAPSED_SECONDS,$OUTPUT_SIZE,$num_workers,$nes_threshold,$mode,$RUN_STARTED_AT,$RUN_FINISHED_AT,$LOGFILE" >> "$SUMMARY_CSV"
+    echo "$run_id,$tf_name,$STATUS,$NMOTIFS,$NREGULONS,$RUN_ELAPSED_SECONDS,$OUTPUT_SIZE,$num_workers,$nes_threshold,$mode,$RUN_STARTED_AT,$RUN_FINISHED_AT,$LOGFILE" >> "$SUMMARY_CSV"
 done < "$CONFIG_CSV"
 
 echo
@@ -162,4 +174,5 @@ if [ "$ANY_FAILED" -eq 1 ]; then
     exit 1
 fi
 
+[ "$ANY_EMPTY" -eq 1 ] && log_warn "Some runs found no enriched motifs (status EMPTY in the summary)."
 log_ok "All runs processed successfully (or skipped because they already existed)."

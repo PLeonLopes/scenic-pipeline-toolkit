@@ -33,13 +33,15 @@ require_file() {
     return 0
 }
 
-# validate_csv_output <path> <col1> [col2 ...]
+# validate_csv_output <path> <header_lines> <col1> [col2 ...]
 # Checks that the output file exists, isn't empty, and contains the expected
 # columns in the header (substring match, order not required).
+# header_lines is 1 for grn and 3 for ctx (pandas MultiIndex header).
 # Returns the number of data rows (excluding header) via the global variable
-# VALIDATE_NROWS.
+# VALIDATE_NROWS. Exit code: 0 = has data, 1 = invalid file, 2 = valid header
+# but no data rows (the caller decides whether that's an error).
 validate_csv_output() {
-    local path="$1"; shift
+    local path="$1" header_lines="$2"; shift 2
     local expected_cols=("$@")
 
     if [ ! -f "$path" ]; then
@@ -51,10 +53,8 @@ validate_csv_output() {
         return 1
     fi
 
-    # pyscenic ctx writes a multi-line header (pandas MultiIndex), so we
-    # search the first few lines instead of just the first one.
     local header
-    header=$(head -n 3 "$path")
+    header=$(head -n "$header_lines" "$path")
     local col
     for col in "${expected_cols[@]}"; do
         if [[ "$header" != *"$col"* ]]; then
@@ -63,10 +63,10 @@ validate_csv_output() {
         fi
     done
 
-    VALIDATE_NROWS=$(( $(wc -l < "$path") - 1 ))
+    VALIDATE_NROWS=$(( $(wc -l < "$path") - header_lines ))
     if [ "$VALIDATE_NROWS" -le 0 ]; then
-        log_error "output has no data rows: $path"
-        return 1
+        VALIDATE_NROWS=0
+        return 2
     fi
     return 0
 }

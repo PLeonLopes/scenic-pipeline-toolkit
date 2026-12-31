@@ -123,12 +123,13 @@ while IFS=',' read -r run_id loom_path tfs_path output_path num_workers method s
         else
             log_info "[$run_id] running: ${CMD[*]}"
             if run_and_log "$LOGFILE" -- "${PYSCENIC_ENV[@]}" "${CMD[@]}"; then
-                if validate_csv_output "$output_path" "TF" "target" "importance"; then
+                if validate_csv_output "$output_path" 1 "TF" "target" "importance"; then
                     STATUS="OK"
                     NEDGES="$VALIDATE_NROWS"
                     log_ok "[$run_id] finished in ${RUN_ELAPSED_SECONDS}s, $NEDGES edges generated"
                 else
                     STATUS="FAIL_OUTPUT"
+                    log_error "[$run_id] output is invalid or has no edges, see $LOGFILE"
                 fi
             else
                 STATUS="FAIL_RUN"
