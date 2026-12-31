@@ -88,6 +88,7 @@ Project name (groups related runs under artifacts/<project>/, e.g. 'canonical_tf
 Cell line (optional, e.g. 'HepG2'): HepG2
 Run ID (short name for this experiment, e.g. 'my_experiment'): my_first_run
 Number of grn replicates (grnboost2 is stochastic; run it several times for robustness) [1]:
+First replicate number (change only to split replicates across machines, e.g. 16 for 16-30) [1]:
 Number of workers [4]:
 NES threshold (used by ctx) [2.5]:
 Dask mode (used by ctx) [dask_multiprocessing]:
@@ -200,7 +201,8 @@ Once a small run works end to end, you can:
 - Point `--data-dir` at your real, full dataset.
 - Add `--replicates 30` (or however many) to run `grn` multiple times for a
   robustness check — see the [README](README.md#2-configuring-a-run) for
-  what that changes.
+  what that changes. To share the work between computers, add
+  `--replicate-start` so each one runs a different range.
 - Move to a proper server rather than a laptop — see the memory note in the
   README's [Notes](README.md#notes) section; a real TF list and dataset can
   need much more RAM than the quick tests above.

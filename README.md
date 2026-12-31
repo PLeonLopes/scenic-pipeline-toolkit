@@ -135,7 +135,18 @@ folder) follow this layout — see [Telemetry](#telemetry).
 
 `--replicates N` runs `grn` independently N times, each crossed with every
 TF for `ctx` — meant for a real server, not a laptop (see [Notes](#notes)).
-Each replicate gets `seed=<N>` for reproducibility (`--no-seed` to disable).
+Each replicate gets its own number as the seed, for reproducibility
+(`--no-seed` to disable).
+
+To split replicates across machines, give each one a different range:
+
+```bash
+python scripts/generate_configs.py ... --replicates 15                        # machine A: 1-15
+python scripts/generate_configs.py ... --replicates 15 --replicate-start 16   # machine B: 16-30
+```
+
+Without `--replicate-start`, both machines would produce the same seeds, and
+therefore the same networks.
 
 Other flags (`--nes-threshold`, `--mode`, `--outs-dir`, `--loom`/`--tfs`,
 `--baseline-feather`/`--baseline-tbl`, ...) — see `--help`.
@@ -178,7 +189,7 @@ artifacts/<project>/[<cell-line>/]logs/<grn|ctx>_<run_id>.meta.json
 The summary CSV has one row per run (`elapsed_seconds`, `output_size_bytes`,
 the parameters used, `started_at`/`finished_at`); the `.meta.json` sidecar
 has the same information plus the exact command, hostname, and
-edge/regulon count — handy for aggregating stats across many replicates
+edge count (`grn`) or motif and regulon counts (`ctx`) — handy for aggregating stats across many replicates
 without re-parsing logs:
 
 ```json
@@ -187,6 +198,9 @@ without re-parsing logs:
  "started_at": "2026-01-01T10:00:00-03:00", "finished_at": "2026-01-01T10:00:12-03:00",
  "hostname": "my-server", "log_file": "artifacts/my_project/logs/grn_my_experiment.log", "...": "..."}
 ```
+
+For `ctx`, `n_motifs` counts the enriched TF+motif pairs (rows in the output)
+and `n_regulons` counts the regulons they form, one per TF.
 
 Results themselves follow the same project/cell-line layout by default:
 `artifacts/<project>/[<cell-line>/]outs/adj/...` and `.../outs/regs/...` —
@@ -213,7 +227,8 @@ empty.
 | `SKIPPED`     | Output already existed, wasn't redone.                                |
 | `FAIL_INPUT`  | An input file in the CSV doesn't exist or is empty.                  |
 | `FAIL_RUN`    | `pyscenic` exited with an error — see the log next to the config.    |
-| `FAIL_OUTPUT` | It ran, but the output was empty or missing expected columns.        |
+| `EMPTY`       | `ctx` ran fine, but no motif passed the NES threshold. Not a failure. |
+| `FAIL_OUTPUT` | It ran, but the output is invalid (or, for `grn`, has no edges).     |
 
 For any `FAIL_*`, check `<grn|ctx>_<run_id>.log` in the `logs/` folder next
 to the config CSV you ran (see [Telemetry](#telemetry)) for the full
