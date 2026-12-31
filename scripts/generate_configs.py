@@ -35,6 +35,11 @@ has no fixed random seed, so each run naturally differs) and cross each
 replicate's adjacency with every TF for ctx — e.g. --replicates 30 with 14
 TFs writes 30 grn rows and 30*14=420 ctx rows.
 
+To split replicates across machines, give each one a different range with
+--replicate-start: '--replicates 15' on one and '--replicates 15
+--replicate-start 16' on the other yield replicates (and seeds) 1-15 and
+16-30, with no duplicates.
+
 Every run of this script writes a new, timestamped pair of files into a
 stable configs/ folder — nothing is ever overwritten, so the full history of
 every config you've generated stays on disk for auditing. logs/ and outs/
@@ -138,6 +143,11 @@ def run_interactive() -> argparse.Namespace:
         default="1",
         validate=lambda v: None if v.isdigit() and int(v) > 0 else "Must be a positive integer.",
     )
+    replicate_start = ask(
+        "First replicate number (change only to split replicates across machines, e.g. 16 for 16-30)",
+        default="1",
+        validate=lambda v: None if v.isdigit() and int(v) > 0 else "Must be a positive integer.",
+    )
     num_workers = ask(
         "Number of workers",
         default="4",
@@ -154,6 +164,7 @@ def run_interactive() -> argparse.Namespace:
         cell_line=cell_line,
         run_id=run_id,
         replicates=int(replicates),
+        replicate_start=int(replicate_start),
         no_seed=False,
         num_workers=int(num_workers),
         nes_threshold=nes_threshold,
@@ -249,6 +260,13 @@ def parse_args() -> argparse.Namespace:
         help="number of independent grn runs (default: 1). Each replicate is crossed with every TF for ctx.",
     )
     parser.add_argument(
+        "--replicate-start",
+        type=int,
+        default=1,
+        help="number (and seed) of the first replicate (default: 1). Use it to split replicates across "
+        "machines without repeating seeds, e.g. '--replicates 15 --replicate-start 16' for 16-30.",
+    )
+    parser.add_argument(
         "--no-seed",
         action="store_true",
         help="don't assign a --seed to grn (default: replicate i gets seed=i, so runs are reproducible "
@@ -302,18 +320,21 @@ def parse_args() -> argparse.Namespace:
 
     if args.replicates < 1:
         parser.error("--replicates must be a positive integer.")
+    if args.replicate_start < 1:
+        parser.error("--replicate-start must be a positive integer.")
 
     return args
 
 
-def replicate_run_ids(run_id: str, replicates: int) -> list[str]:
-    """Returns the run_id for each replicate. With replicates=1, the plain
-    run_id is used unchanged (so single-replicate output filenames don't
-    change); with more, each gets a zero-padded '_repNN' suffix."""
-    if replicates == 1:
-        return [run_id]
-    width = max(2, len(str(replicates)))
-    return [f"{run_id}_rep{i:0{width}d}" for i in range(1, replicates + 1)]
+def replicate_run_ids(run_id: str, replicates: int, start: int = 1) -> dict[int, str]:
+    """Returns {replicate number: run_id}, numbered from `start`. A single
+    replicate starting at 1 keeps the plain run_id (so its output filenames
+    don't change); otherwise each gets a zero-padded '_repNN' suffix."""
+    if replicates == 1 and start == 1:
+        return {1: run_id}
+    last = start + replicates - 1
+    width = max(2, len(str(last)))
+    return {i: f"{run_id}_rep{i:0{width}d}" for i in range(start, last + 1)}
 
 
 def main():
@@ -358,8 +379,9 @@ def main():
     if baseline_feather:
         print(f"Found baseline (motifs_only) feather+tbl: {baseline_feather.name} + {baseline_tbl.name}")
 
-    rep_ids = replicate_run_ids(args.run_id, args.replicates)
-    if args.replicates > 1:
+    replicates = replicate_run_ids(args.run_id, args.replicates, args.replicate_start)
+    rep_ids = list(replicates.values())
+    if rep_ids != [args.run_id]:
         print(f"Generating {args.replicates} grn replicate(s): {', '.join(rep_ids)}")
 
     # Every run adds a new timestamped file pair to a stable per-project
@@ -388,14 +410,14 @@ def main():
         # once read by bash's comma-only `IFS=',' read`, corrupting it.
         writer = csv.writer(fh, lineterminator="\n")
         writer.writerow(["run_id", "loom_path", "tfs_path", "output_path", "num_workers", "method", "seed"])
-        for i, rep_id in enumerate(rep_ids, start=1):
+        for i, rep_id in replicates.items():
             grn_output = f"{args.outs_dir}/adj/{rep_id}.tsv"
             seed = "" if args.no_seed else i
             writer.writerow([rep_id, loom_path, tfs_path, grn_output, args.num_workers, args.method, seed])
     if args.no_seed:
         print(f"Wrote {grn_csv_path} ({len(rep_ids)} row(s), no seed — each run will use pyscenic's own random seed)")
     else:
-        print(f"Wrote {grn_csv_path} ({len(rep_ids)} row(s), seed=1..{len(rep_ids)} for reproducibility)")
+        print(f"Wrote {grn_csv_path} ({len(rep_ids)} row(s), seed={min(replicates)}..{max(replicates)} for reproducibility)")
 
     ctx_csv_path.parent.mkdir(parents=True, exist_ok=True)
     n_ctx_rows = 0
