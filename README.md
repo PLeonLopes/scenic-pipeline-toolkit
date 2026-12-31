@@ -104,7 +104,7 @@ python scripts/generate_configs.py --data-dir my_data --project my_project --cel
 |----------------------------------|----------------------------------|
 | one `.loom`                      | expression matrix                |
 | one `*tfs*.txt`                  | candidate regulators (`grn`)     |
-| `.feather`+`.tbl` pairs per TF   | one `ctx` run per TF              |
+| `.feather`+`.tbl` pairs per TF, named `motifs_plus_<TF>...` (`.tbl` can also be `pptf_<TF>.tbl`) | one `ctx` run per TF |
 | one extra generic pair (optional)| baseline `ctx` run (`--no-baseline` to skip) |
 
 Each run adds a new, timestamped **file pair** to a stable `configs/`
@@ -216,8 +216,10 @@ Both scripts accept:
 | `--force`    | Reprocess a row even if its `output_path` already exists.            |
 | `--quiet`    | Disable live streaming; write only to the log file (nohup/cron).     |
 
-By default, a row is **skipped** if `output_path` already exists and isn't
-empty.
+By default, a row is **skipped** if `output_path` already exists and was
+produced with the same parameters. If they changed (e.g. another NES
+threshold under the same `--run-id`), it's marked `FAIL_PARAMS` and the
+existing file is kept. Outputs left by a failed or interrupted run are redone.
 
 ## 6. What to do when a run fails
 
@@ -226,6 +228,7 @@ empty.
 | `OK`          | Ran and the output passed validation.                                |
 | `SKIPPED`     | Output already existed, wasn't redone.                                |
 | `FAIL_INPUT`  | An input file in the CSV doesn't exist or is empty.                  |
+| `FAIL_PARAMS` | The existing output came from other parameters, or from an older `adj`. Use another `--run-id`, or `--force` to replace it. |
 | `FAIL_RUN`    | `pyscenic` exited with an error — see the log next to the config.    |
 | `EMPTY`       | `ctx` ran fine, but no motif passed the NES threshold. Not a failure. |
 | `FAIL_OUTPUT` | It ran, but the output is invalid (or, for `grn`, has no edges).     |
@@ -258,8 +261,9 @@ regulons found are biologically meaningful.
 
 ## Dask dashboard
 
-Both `grn` and `ctx` run on [Dask](https://www.dask.org/), which starts its
-own web dashboard for the duration of the run. Open **http://localhost:8787**
+`grn` runs on a local [Dask](https://www.dask.org/) cluster, which starts its
+own web dashboard for the duration of the run (`ctx`, in its default mode,
+doesn't have one). Open **http://localhost:8787**
 in a browser while a run is in progress to see live task completion,
 per-worker CPU/memory, and a task graph (if that port is taken, the
 terminal output prints the port it fell back to). Optional — it closes
@@ -290,6 +294,10 @@ data/, downloads/                     input data (not versioned, see .gitignore)
   (see [section 1](#1-installation)). Never `pip install pycistarget`
   inside the `scenic` environment; if that happens, recreate it:
   `conda env remove -n scenic -y` then rerun the installer.
+- The `scenic` environment is installed from
+  `scripts/install/requirements-scenic.txt`, with every package at an exact
+  version, so results are comparable across machines. After pulling a change
+  to that file, re-run the installer.
 - `pyscenic 0.12.1` (2022) uses `np.object`/`np.bool`/`np.int`, removed by
   NumPy 1.24 — the installer pins `numpy==1.23.5` + `numba==0.56.4` +
   `llvmlite==0.39.1`. Don't upgrade numpy in that environment.
